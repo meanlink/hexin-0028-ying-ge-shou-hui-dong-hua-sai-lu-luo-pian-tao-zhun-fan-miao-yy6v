@@ -1,5 +1,5 @@
 from core.errors import DomainError
-from domain import fiducials, shots
+from domain import fiducials, redraws, shots
 
 
 def find(conn, sample_id):
@@ -36,7 +36,24 @@ def initial(conn, code, body):
     return insert(conn, code, body.frame_no, purpose, [p.model_dump() for p in body.points])
 
 
+DETAIL_QUERY = (
+    "SELECT s.*, "
+    "       to_jsonb(c) AS check, "
+    "       to_jsonb(t) AS redraw_ticket, "
+    "       (SELECT jsonb_agg(to_jsonb(f) ORDER BY f.corner) FROM fiducials f WHERE f.sample_id=s.id) AS fiducials "
+    "FROM registration_samples s "
+    "LEFT JOIN alignment_checks c ON c.sample_id=s.id "
+    "LEFT JOIN redraw_tickets t ON t.shot_code=s.shot_code AND t.frame_no=s.frame_no "
+    "WHERE s.id=%s"
+)
+
+
 def detail(conn, sample_id):
-    row = find(conn, sample_id)
-    result = conn.execute("SELECT * FROM alignment_checks WHERE sample_id=%s", (sample_id,)).fetchone()
-    return {**row, "fiducials": fiducials.list_points(conn, sample_id), "check": result}
+    row = conn.execute(DETAIL_QUERY, (sample_id,)).fetchone()
+    if row is None:
+        raise DomainError(404, "Registration capture was not found")
+    check = row.pop("check")
+    ticket = row.pop("redraw_ticket")
+    points = row.pop("fiducials") or []
+    return {**row, "fiducials": points, "check": check,
+            "redraw_ticket": redraws.present(ticket) if ticket else None}

@@ -1,7 +1,14 @@
+import threading
+
 import numpy as np
 
 from core.errors import DomainError
 from domain import fiducials, shots
+
+# The frozen baseline never changes until the shot is frozen again, so keep the
+# parsed vectors for the life of the process keyed by the freeze timestamp.
+_cache = {}
+_lock = threading.Lock()
 
 
 def vectors(conn, code):
@@ -10,6 +17,21 @@ def vectors(conn, code):
         "WHERE s.shot_code=%s AND s.purpose='reference' ORDER BY s.id, f.corner", (code,),
     ).fetchall()
     return [fiducials.vector(points[i:i + 4]) for i in range(0, len(points), 4)]
+
+
+def frozen_vectors(conn, shot):
+    code = shot["shot_code"] if "shot_code" in shot else shot["code"]
+    key = (code, shot["frozen_at"])
+    with _lock:
+        cached = _cache.get(key)
+    if cached is not None:
+        return cached
+    data = vectors(conn, code)
+    with _lock:
+        if len(_cache) > 64:
+            _cache.clear()
+        _cache[key] = data
+    return data
 
 
 def freeze(conn, code):

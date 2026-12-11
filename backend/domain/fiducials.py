@@ -2,6 +2,7 @@ CORNERS = ("nw", "ne", "sw", "se")
 
 
 def vector(rows):
+    # Accept either DB rows or the JSON objects the aggregate query returns.
     by_corner = {r["corner"]: (r["x_error_px"], r["y_error_px"]) for r in rows}
     return [value for name in CORNERS for value in by_corner[name]]
 

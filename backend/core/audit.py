@@ -1,14 +1,17 @@
 import logging
 
 from fastapi import APIRouter, Depends, Query
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from core.access import allow
 from core.db import transaction
+from core.request_context import new_request_id
 
 router = APIRouter(tags=["Audit"])
 logger = logging.getLogger(__name__)
+WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
 def record(request_id, actor, method, path, status):
@@ -22,16 +25,33 @@ def record(request_id, actor, method, path, status):
         logger.exception("Unable to write audit event %s", request_id)
 
 
-class AuditMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request, call_next):
-        response = await call_next(request)
-        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-            route = request.scope.get("route")
-            await run_in_threadpool(
-                record, request.state.request_id, getattr(request.state, "actor", None),
-                request.method, getattr(route, "path", "<unmatched>"), response.status_code,
-            )
-        return response
+class AuditMiddleware:
+    """Pure ASGI middleware: the trail lands after the response is sent."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        status = 500
+
+        async def send_wrapper(message):
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+        if scope["method"] in WRITE_METHODS:
+            state = scope.get("state") or {}
+            route = scope.get("route")
+            await BackgroundTask(
+                run_in_threadpool,
+                record, state.get("request_id", new_request_id()), state.get("actor"),
+                scope["method"], getattr(route, "path", "<unmatched>"), status,
+            )()
 
 
 @router.get("/audit")

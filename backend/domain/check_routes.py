@@ -29,7 +29,7 @@ def redraw_queue(code: ShotCode, _user=Depends(allow())):
 @router.get("/redraws/{ticket_id}")
 def ticket(ticket_id: int, _user=Depends(allow())):
     with transaction() as conn:
-        return redraws.detail(conn, ticket_id)
+        return redraws.describe(conn, ticket_id)
 
 
 @router.post("/redraws/{ticket_id}/capture", status_code=201)
